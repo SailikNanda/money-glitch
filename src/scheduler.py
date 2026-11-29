@@ -19,6 +19,7 @@ from .config import (
     WORKSPACE_DIR,
     SCHEDULING_TIMEZONE,
     DAILY_MAX_CANDIDATE_CLIPS,
+    MAX_QUEUED_CLIPS,
     DAILY_MAX_PUBLISHED_SHORTS,
     MIN_UPLOAD_SPACING_HOURS,
     DISCOVERY_INTERVAL_HOURS,
@@ -35,6 +36,7 @@ from .db import (
     list_clips,
     list_upload_queue,
     enqueue_upload,
+    remove_from_upload_queue,
     record_published,
     list_published,
     update_candidate_status
@@ -115,9 +117,18 @@ class AutonomousScheduler:
         authorized_candidates.sort(key=_has_local_file)
         results["authorized_eligible"] = len(authorized_candidates)
 
-        # Step 3: Clipping Generation (enforce daily candidate target 5-10 with Zigzag Diversification)
+        # Step 2.5: Enforce strict MAX_QUEUED_CLIPS (5) buffer to eliminate storage bloat
+        pruned_count = self._prune_excess_queue_buffer(MAX_QUEUED_CLIPS)
+        if pruned_count > 0:
+            logger.info(f"Auto-pruned {pruned_count} excess queued clips to maintain strict {MAX_QUEUED_CLIPS}-clip buffer.")
+
+        # Step 3: Clipping Generation (STRICT BUFFER GUARD: Max 5 queued clips)
+        active_buffer = [c for c in list_clips(limit=50) if c.get("status") in ("ready", "queued")]
         today_clips = [c for c in list_clips(limit=50) if c.get("created_at", "").startswith(datetime.now(timezone.utc).strftime("%Y-%m-%d"))]
-        if len(today_clips) < DAILY_MAX_CANDIDATE_CLIPS and authorized_candidates:
+
+        if len(active_buffer) >= MAX_QUEUED_CLIPS:
+            logger.info(f"Upload queue buffer is FULL ({len(active_buffer)}/{MAX_QUEUED_CLIPS} clips waiting). Clipping paused to prevent storage bloat until clips publish.")
+        elif len(today_clips) < DAILY_MAX_CANDIDATE_CLIPS and authorized_candidates:
             cand = self._select_zigzag_candidate(authorized_candidates)
             if cand:
                 logger.info(f"Generating Shorts for Zigzag candidate: {cand['title']}")
@@ -149,12 +160,14 @@ class AutonomousScheduler:
             "min_spacing_hours": MIN_UPLOAD_SPACING_HOURS
         }
 
-        # Stage unallocated ready clips into upload_queue with 4h spacing slots
-        existing_queue = list_upload_queue()
+        # Stage unallocated ready clips into upload_queue with 4h spacing slots (capped at MAX_QUEUED_CLIPS)
+        existing_queue = list_upload_queue(status="scheduled")
         queued_clip_ids = {q["clip_id"] for q in existing_queue}
         unallocated_clips = [c for c in list_clips(limit=20, status="ready") if c["id"] not in queued_clip_ids]
         
-        if unallocated_clips:
+        if unallocated_clips and len(existing_queue) < MAX_QUEUED_CLIPS:
+            slots_available = MAX_QUEUED_CLIPS - len(existing_queue)
+            unallocated_clips = unallocated_clips[:slots_available]
             if existing_queue:
                 last_slot_str = max(q["scheduled_time"] for q in existing_queue)
                 try:
@@ -397,6 +410,36 @@ class AutonomousScheduler:
         chosen = sorted_candidates[0]
         logger.info(f"[Zigzag Engine] Selected candidate: '{chosen.get('title')}' by Creator '{chosen.get('channel_title')}' (Category: {chosen.get('category')})")
         return chosen
+
+    def _prune_excess_queue_buffer(self, max_allowed: int = MAX_QUEUED_CLIPS) -> int:
+        """
+        Enforces user's strict queue buffer limit (default 5 clips).
+        Keeps the top highest-virality clips, and immediately prunes/deletes
+        any excess clips to eliminate storage bloat.
+        """
+        active_clips = [c for c in list_clips(limit=50) if c.get("status") in ("ready", "queued")]
+        if len(active_clips) <= max_allowed:
+            return 0
+
+        # Sort clips by virality_score descending so we preserve the absolute best ones
+        active_clips.sort(key=lambda c: float(c.get("virality_score", 0.0)), reverse=True)
+        prune_clips = active_clips[max_allowed:]
+
+        pruned_count = 0
+        for clip in prune_clips:
+            clip_id = clip["id"]
+            remove_from_upload_queue(clip_id)
+            clip_file = Path(clip.get("clip_file", ""))
+            if clip_file.exists():
+                try:
+                    sz = clip_file.stat().st_size
+                    clip_file.unlink()
+                    logger.info(f"Pruned excess clip {clip_id} ({clip_file.name}, {sz / (1024*1024):.2f} MB) to preserve {max_allowed}-clip max queue buffer.")
+                except Exception as e:
+                    logger.warning(f"Could not delete pruned clip file {clip_file}: {e}")
+            pruned_count += 1
+
+        return pruned_count
 
     def _select_zigzag_clip_to_upload(self, ready_clips: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """

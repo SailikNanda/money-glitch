@@ -274,17 +274,35 @@ def enqueue_upload(clip_id: int, scheduled_time: str, privacy: str = "private") 
     conn.close()
     return queue_id
 
-def list_upload_queue() -> List[Dict[str, Any]]:
+def list_upload_queue(status: Optional[str] = "scheduled") -> List[Dict[str, Any]]:
     conn = get_connection()
-    query = """
-    SELECT q.*, c.title as clip_title, c.clip_file, c.virality_score, c.hashtags
-    FROM upload_queue q
-    JOIN clips c ON q.clip_id = c.id
-    ORDER BY q.scheduled_time ASC
-    """
-    rows = conn.execute(query).fetchall()
+    if status:
+        query = """
+        SELECT q.*, c.title as clip_title, c.clip_file, c.virality_score, c.hashtags
+        FROM upload_queue q
+        JOIN clips c ON q.clip_id = c.id
+        WHERE q.status = ?
+        ORDER BY q.scheduled_time ASC
+        """
+        rows = conn.execute(query, (status,)).fetchall()
+    else:
+        query = """
+        SELECT q.*, c.title as clip_title, c.clip_file, c.virality_score, c.hashtags
+        FROM upload_queue q
+        JOIN clips c ON q.clip_id = c.id
+        ORDER BY q.scheduled_time ASC
+        """
+        rows = conn.execute(query).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+def remove_from_upload_queue(clip_id: int):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM upload_queue WHERE clip_id = ?", (clip_id,))
+    cursor.execute("UPDATE clips SET status = 'pruned' WHERE id = ? AND status IN ('ready', 'queued')", (clip_id,))
+    conn.commit()
+    conn.close()
 
 def record_published(clip_id: int, youtube_video_id: str, youtube_url: str, title: str):
     conn = get_connection()

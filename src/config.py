@@ -38,7 +38,8 @@ GAMING_LAYOUT_MODE = os.getenv("GAMING_LAYOUT", "auto")  # off | auto
 # Scheduling & Queue Parameters
 SCHEDULING_TIMEZONE = os.getenv("AUTOPILOT_TIMEZONE", "America/New_York")
 DISCOVERY_INTERVAL_HOURS = 3
-DAILY_MAX_CANDIDATE_CLIPS = 10
+DAILY_MAX_CANDIDATE_CLIPS = 5
+MAX_QUEUED_CLIPS = int(os.getenv("MAX_QUEUED_CLIPS", "5"))   # Strict cap: maximum 5 queued clips to prevent storage bloat
 DAILY_MAX_PUBLISHED_SHORTS = 3   # Optimal safe limit for YouTube algorithm (avoids spam flag/shadowban)
 MIN_UPLOAD_SPACING_HOURS = 4     # Required gap between uploads to protect channel health
 AUTONOMOUS_MODE = True           # Auto-pipeline: Discover -> Clip -> Meme Edit -> AI Title -> Queue -> Upload
