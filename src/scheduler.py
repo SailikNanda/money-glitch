@@ -343,13 +343,15 @@ class AutonomousScheduler:
                 logger.warning(f"Error checking upload spacing: {e}")
 
         # 3. Check Peak Viral Engagement Window (America/New_York Time)
-        if ENFORCE_VIRAL_HOURS:
+        enforce_viral = get_setting("enforce_viral_hours", ENFORCE_VIRAL_HOURS)
+        is_enforce_viral = bool(int(enforce_viral)) if str(enforce_viral).isdigit() else bool(enforce_viral)
+        if is_enforce_viral:
             now_local = datetime.now(self.tz)
             is_viral, window_desc = self._is_in_peak_viral_window(now_local)
             if not is_viral:
                 return False, f"Waiting for Peak Viral Traffic Window (Current: {now_local.strftime('%I:%M %p %Z')}). Next release: {window_desc}."
 
-        return True, "Upload window open (Peak Viral Traffic Active)."
+        return True, "Upload window open (Ready for publication)."
 
     def _select_zigzag_candidate(self, candidates: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """
